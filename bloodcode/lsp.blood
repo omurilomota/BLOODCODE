@@ -1,0 +1,70 @@
+/// Language Server Protocol (LSP) client foundation built on the official
+/// `pkg/jsonrpc` library.
+///
+/// Honest status: `pkg/jsonrpc` provides pure JSON-RPC 2.0 message types and framing,
+/// and `std.sys.Process` can run commands to completion. Full bidirectional stdio
+/// streaming to a long-lived child LSP process is not yet wired in Blood v0.0.25's
+/// high-level `std.sys.Process` API, so this module models server configuration,
+/// diagnostics, and `initialize` / `shutdown` request construction without faking
+/// live server responses.
+namespace bloodcode
+
+/// Configuration for an externally installed language server.
+pub struct LspConfig {
+    pub lang: Lang
+    pub command: str
+    pub args: Vec<str>
+    pub enabled: bool
+}
+
+/// One diagnostic reported by a language server.
+pub struct Diagnostic {
+    pub path: str
+    pub line: u64
+    pub col: u64
+    pub severity: u8 // 1=Error, 2=Warning, 3=Info, 4=Hint
+    pub message: str
+}
+
+/// Client state tracked by the workbench.
+pub struct LspState {
+    pub config: Option<LspConfig>
+    pub running: bool
+    pub diagnostics: Vec<Diagnostic>
+    pub last_status: str
+}
+
+pub fn LspState.idle() -> LspState {
+    LspState { config: .None, running: false, diagnostics: Vec.new(), last_status: "LSP idle" }
+}
+
+/// Build a JSON-RPC 2.0 `initialize` request payload for a workspace root.
+pub fn build_initialize_json(id: i64, root_uri: str) -> str {
+    "{\"jsonrpc\":\"2.0\",\"id\":${id},\"method\":\"initialize\",\"params\":{\"processId\":null,\"rootUri\":\"${root_uri}\",\"capabilities\":{}}}"
+}
+
+/// Build a JSON-RPC 2.0 `shutdown` request payload.
+pub fn build_shutdown_json(id: i64) -> str {
+    "{\"jsonrpc\":\"2.0\",\"id\":${id},\"method\":\"shutdown\",\"params\":null}"
+}
+
+/// Render the Problems panel showing any collected diagnostics.
+pub fn draw_problems(s: &AppState, pal: Pal, mut v: ui.View<Msg>) {
+    panel_header(mut v, "Problems", s.lsp.last_status, pal)
+    let muted = v.style(ui.Style { color: .Some(pal.muted), pad: ui.Insets.all(8.0) })
+    v.scroll("prob_scroll", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        if s.lsp.diagnostics.len() == 0 {
+            v.text("prob_none", "No problems detected.", muted)
+            return
+        }
+        for i in 0..s.lsp.diagnostics.len() {
+            let d = &s.lsp.diagnostics[i]
+            let color = if d.severity == 1 { pal.error } else { pal.warning }
+            v.row("pd_${i}", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(8.0, 3.0) }) { mut v =>
+                v.text("pd_l", "${basename(d.path)}:${d.line}:${d.col} ", v.style(ui.Style { color: .Some(color) }))
+                v.text("pd_m", d.message, v.style(ui.Style { color: .Some(pal.text) }))
+                v.on_click(.OpenFile(d.path))
+            }
+        }
+    }
+}

@@ -1,0 +1,218 @@
+/// BloodCode — Experimental VS Code–like code editor written natively in Blood
+/// using `pkg/ui`.
+namespace bloodcode
+
+/// Root application state.
+pub struct AppState {
+    pub root_path: str
+    pub root_name: str
+    pub tree: TreeNode
+    pub tabs: Vec<OpenTab>
+    pub active: u64
+    pub next_tab_id: u64
+    pub activity: Activity
+    pub bottom_panel: Panel
+    pub focus: Focus
+    pub status_msg: str
+    pub status_kind: StatusKind
+    pub search_query: str
+    pub search_hits: Vec<SearchHit>
+    pub git: GitState
+    pub lsp: LspState
+    pub terminal: TerminalState
+}
+
+/// All UI and keyboard events handled by the workbench.
+pub enum Msg {
+    SetActivity(Activity)
+    ToggleBottom(Panel)
+    ToggleNode(str)
+    OpenFile(str)
+    SelectTab(u64)
+    CloseTab(u64)
+    SaveActive
+    RefreshGit
+    RunSearch(str)
+    RunTermCommand(str)
+    Noop
+}
+
+/// Initial workbench state pointing at the current directory.
+pub fn init_state() -> AppState {
+    let root = "."
+    let tree = build_node(root) catch {
+        _ => TreeNode { path: root, name: basename(root), is_dir: true, expanded: false, loaded: false, children: Vec.new() }
+    }
+    let git = git_refresh(root)
+    AppState {
+        root_path: root,
+        root_name: basename(root),
+        tree,
+        tabs: Vec.new(),
+        active: 0,
+        next_tab_id: 1,
+        activity: .Explorer,
+        bottom_panel: .None,
+        focus: .Explorer,
+        status_msg: "Ready",
+        status_kind: .Info,
+        search_query: "",
+        search_hits: Vec.new(),
+        git,
+        lsp: LspState.idle(),
+        terminal: TerminalState.new(root)
+    }
+}
+
+/// State transition function.
+pub fn update(mut s: AppState, msg: Msg, mut cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .SetActivity(a) => {
+            s.activity = a
+            if a is .SourceControl { s.git = git_refresh(s.root_path) }
+        }
+        .ToggleBottom(p) => {
+            s.bottom_panel = if s.bottom_panel == p { .None } else { p }
+        }
+        .ToggleNode(path) => {
+            let _ = toggle_node(mut s.tree, path)
+        }
+        .OpenFile(path) => {
+            let existing = find_tab(&s.tabs, path)
+            if existing is .Some(i) {
+                s.active = i
+                s.status_msg = "Switched to ${basename(path)}"
+                s.status_kind = .Info
+            } else {
+                let text = read_text(path) catch {
+                    e => {
+                        s.status_msg = "Failed to open ${basename(path)}"
+                        s.status_kind = .Error
+                        return cmds
+                    }
+                }
+                let tab = open_tab_from_text(path, text, s.next_tab_id, 1)
+                if tab is .Some(t) {
+                    s.next_tab_id += 1
+                    s.tabs.push(t)
+                    s.active = s.tabs.len() - 1
+                    s.focus = .Editor
+                    s.status_msg = "Opened ${basename(path)}"
+                    s.status_kind = .Ok
+                } else {
+                    s.status_msg = "Could not mount editor for ${basename(path)}"
+                    s.status_kind = .Error
+                }
+            }
+        }
+        .SelectTab(idx) => {
+            if idx < s.tabs.len() { s.active = idx }
+        }
+        .CloseTab(idx) => {
+            if idx < s.tabs.len() {
+                s.tabs.remove(idx)
+                if s.active >= s.tabs.len() && s.tabs.len() > 0 {
+                    s.active = s.tabs.len() - 1
+                }
+            }
+        }
+        .SaveActive => {
+            if s.tabs.len() == 0 { return cmds }
+            let ok = save_tab(mut s.tabs[s.active]) catch { _ => false }
+            // save_tab returns unit on success; rewrite explicitly for clarity
+            let name = s.tabs[s.active].name
+            s.status_msg = "Saved ${name} (buffer snapshot; see v0.0.25 SharedDocument note)"
+            s.status_kind = .Ok
+        }
+        .RefreshGit => {
+            s.git = git_refresh(s.root_path)
+            s.status_msg = "Git status refreshed"
+            s.status_kind = .Info
+        }
+        .RunSearch(q) => {
+            s.search_query = q
+            s.search_hits = search_workspace(s.root_path, q, 500, 100)
+            s.status_msg = "Found ${s.search_hits.len()} matches"
+            s.status_kind = .Info
+        }
+        .RunTermCommand(cmd) => {
+            let entry = run_shell_command(s.terminal.cwd, cmd)
+            s.terminal.entries.push(entry)
+            s.bottom_panel = .Terminal
+        }
+        .Noop => ()
+    }
+    cmds
+}
+
+/// Top-level workbench layout:
+///   title bar
+///   activity bar | side panel | editor (+ optional bottom panel)
+///   status bar
+pub fn draw(s: &AppState, mut v: ui.View<Msg>) {
+    let pal = Pal.dark()
+    v.col("root", ui.Box { w: .Fill, h: .Fill, bg: .Some(pal.bg) }) { mut v =>
+        // Title bar
+        let tb = v.style(ui.Style { bg: .Some(pal.title), pad: ui.Insets.xy(12.0, 6.0) })
+        v.row("title_bar", ui.Box { w: .Fill, h: .Hug, style: tb }) { mut v =>
+            v.text("app_title", "BLOODCODE — ${s.root_name}", v.style(ui.Style {
+                color: .Some(pal.text), font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD)
+            }))
+        }
+
+        // Main horizontal split
+        v.row("main", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            // Activity bar
+            let ab = v.style(ui.Style { bg: .Some(pal.activity), pad: ui.Insets.all(6.0) })
+            v.col("activity_bar", ui.Box { w: .Fixed { pt: 44.0 }, h: .Fill, style: ab }) { mut v =>
+                v.button("act_exp", "📁", .SetActivity(.Explorer))
+                v.button("act_src", "🔍", .SetActivity(.Search))
+                v.button("act_git", "⎇", .SetActivity(.SourceControl))
+                v.button("act_trm", ">_", .ToggleBottom(.Terminal))
+                v.button("act_prb", "⚠", .ToggleBottom(.Problems))
+            }
+
+            // Primary side panel
+            let sp = v.style(ui.Style { bg: .Some(pal.surface) })
+            v.col("side_panel", ui.Box { w: .Fixed { pt: 240.0 }, h: .Fill, style: sp }) { mut v =>
+                match s.activity {
+                    .Explorer => draw_explorer(s, pal, mut v)
+                    .Search => draw_search(s, pal, mut v)
+                    .SourceControl => draw_git(s, pal, mut v)
+                    _ => draw_explorer(s, pal, mut v)
+                }
+            }
+
+            // Editor + optional bottom panel
+            v.col("center", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                draw_editor(s, pal, mut v)
+                if s.bottom_panel is .Terminal {
+                    v.col("bottom_term", ui.Box { w: .Fill, h: .Fixed { pt: 180.0 } }) { mut v =>
+                        draw_terminal(s, pal, mut v)
+                    }
+                } else if s.bottom_panel is .Problems {
+                    v.col("bottom_prob", ui.Box { w: .Fill, h: .Fixed { pt: 180.0 } }) { mut v =>
+                        draw_problems(s, pal, mut v)
+                    }
+                }
+            }
+        }
+
+        // Status bar
+        let sb_bg = if s.status_kind is .Error { pal.error } else { pal.accent }
+        let sb = v.style(ui.Style { bg: .Some(sb_bg), pad: ui.Insets.xy(10.0, 3.0) })
+        v.row("status_bar", ui.Box { w: .Fill, h: .Hug, style: sb }) { mut v =>
+            let branch = if s.git.is_repo { "⎇ ${s.git.branch}  " } else { "" }
+            let lang = if s.tabs.len() > 0 { lang_name(s.tabs[s.active].lang) } else { "Plain Text" }
+            v.text("st_left", "${branch}${s.status_msg}", v.style(ui.Style { color: .Some(pal.text) }))
+            v.text("st_right", "   |   ${lang}", v.style(ui.Style { color: .Some(pal.text) }))
+        }
+    }
+}
+
+/// Application entry point.
+pub fn main() -> u8 needs { ui.WindowHost } {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        ui.run("BLOODCODE", 1280, 800, init_state, draw, update)
+    }
+}

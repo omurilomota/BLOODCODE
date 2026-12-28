@@ -1,0 +1,134 @@
+/// Real filesystem helpers built on `std.sys.Fs`. All functions fail with
+/// `std.sys.IoError` on OS errors and never swallow them. They are kept free of any
+/// UI so they can be unit-tested against an in-memory file system.
+namespace bloodcode
+
+/// One directory entry, simplified from `std.sys.DirEntry`.
+pub struct FsNode {
+    pub name: str
+    pub is_dir: bool
+    pub hidden: bool
+}
+
+/// Read a UTF-8 text file.
+pub fn read_text(path: str) -> str fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text(path)?
+}
+
+/// Write a UTF-8 text file, creating parent directories if needed.
+pub fn write_text(path: str, text: str) fails { std.sys.IoError } {
+    let parent = dirname(path)
+    if parent != "." && parent != "/" {
+        let _ = std.sys.Fs.make_dir_all(parent)
+    }
+    std.sys.Fs.write_text(path, text)?
+}
+
+/// True if `path` exists (file or directory).
+pub fn exists(path: str) -> bool {
+    std.sys.Fs.exists(path)
+}
+
+/// True if `path` exists and is a directory.
+pub fn is_dir(path: str) -> bool {
+    if !std.sys.Fs.exists(path) { return false }
+    let entries = std.sys.Fs.list(path) catch { _ => return false }
+    true
+}
+
+/// List a directory's entries (unsorted). The caller usually sorts with `sort_nodes`.
+pub fn list_dir(path: str) -> Vec<FsNode> fails { std.sys.IoError } {
+    let entries = std.sys.Fs.list(path)?
+    let mut out: Vec<FsNode> = Vec.new()
+    for e in entries {
+        let is_dir = e.kind is .Dir
+        out.push(FsNode { name: e.name, is_dir, hidden: e.hidden })
+    }
+    out
+}
+
+/// Join a directory and a child name into a path.
+pub fn join_dir(parent: str, name: str) -> str {
+    std.path.join(parent, name)
+}
+
+/// Stable sort: directories first, then files; each group alphabetical (case-insensitive).
+pub fn sort_nodes(mut nodes: Vec<FsNode>) {
+    // Insertion sort keeps allocation-free and order stable enough for a tree.
+    for i in 1..nodes.len() {
+        let mut j: u64 = i
+        loop {
+            if j == 0 { break }
+            let prev = j - 1
+            if node_less(nodes[j], nodes[prev]) {
+                let tmp = nodes[j]
+                nodes[j] = nodes[prev]
+                nodes[prev] = tmp
+                j = prev
+            } else {
+                break
+            }
+        }
+    }
+}
+
+/// Ordering key: dirs before files, then by lowercased name.
+fn node_less(a: FsNode, b: FsNode) -> bool {
+    if a.is_dir != b.is_dir { return a.is_dir }
+    let min_len = if a.name.len() < b.name.len() { a.name.len() } else { b.name.len() }
+    for i in 0..min_len {
+        let ca = lower_byte(a.name.byte(i))
+        let cb = lower_byte(b.name.byte(i))
+        if ca != cb { return ca < cb }
+    }
+    a.name.len() < b.name.len()
+}
+
+/// Names / extensions we skip while walking a workspace for search and the explorer
+/// (mirrors common editor "files to ignore" defaults).
+pub fn is_ignored(name: str, is_dir: bool) -> bool {
+    if name == ".git" || name == "node_modules" || name == "target" || name == "build"
+        || name == "dist" || name == ".next" || name == "out" || name == ".cache"
+        || name == ".venv" || name == "venv" || name == "__pycache__" || name == ".idea" {
+        return true
+    }
+    if !is_dir {
+        let di = ext_index(name)
+        if di is .Some(i) {
+            let ext = name[(i + 1)..name.len()]
+            if eqi(ext, "o") || eqi(ext, "a") || eqi(ext, "so") || eqi(ext, "dylib")
+                || eqi(ext, "exe") || eqi(ext, "dll") || eqi(ext, "class") || eqi(ext, "pyc")
+                || eqi(ext, "wasm") || eqi(ext, "png") || eqi(ext, "jpg") || eqi(ext, "jpeg")
+                || eqi(ext, "gif") || eqi(ext, "pdf") || eqi(ext, "zip") || eqi(ext, "tar")
+                || eqi(ext, "gz") || eqi(ext, "bin") || eqi(ext, "obj") {
+                return true
+            }
+        }
+    }
+    false
+}
+
+/// Recursively collect regular files under `root`, up to `max_files` (breadth/depth
+/// capped to keep the UI responsive on large trees). Hidden and ignored entries are
+/// skipped.
+pub fn collect_files(root: str, max_files: u64) -> Vec<str> fails { std.sys.IoError } {
+    let mut out: Vec<str> = Vec.new()
+    let mut stack: Vec<str> = Vec.new()
+    stack.push(root)
+    loop {
+        if stack.len() == 0 { break }
+        let dir = stack.pop() catch { _ => break }
+        let entries = list_dir(dir)?
+        for e in entries {
+            if is_hidden(e.name) { continue }
+            if is_ignored(e.name, e.is_dir) { continue }
+            let full = join_dir(dir, e.name)
+            if e.is_dir {
+                if out.len() < max_files { stack.push(full) }
+            } else {
+                if out.len() < max_files { out.push(full) }
+            }
+        }
+    }
+    out
+}

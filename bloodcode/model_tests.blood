@@ -1,0 +1,35 @@
+/// Unit tests for pure data & path helpers in `model.blood`.
+namespace bloodcode
+
+@test
+fn test_basename_and_dirname() {
+    assert basename("/a/b/c.rs") == "c.rs"
+    assert basename("main.blood") == "main.blood"
+    assert dirname("/a/b/c.rs") == "/a/b"
+    assert dirname("main.blood") == "."
+    assert dirname("/file") == "/"
+}
+
+@test
+fn test_lang_detection() {
+    assert lang_from_path("src/main.blood") == .Blood
+    assert lang_from_path("lib.rs") == .Rust
+    assert lang_from_path("app.tsx") == .TypeScript
+    assert lang_from_path("Main.java") == .Java
+    assert lang_from_path("README.md") == .Markdown
+    assert lang_from_path("Makefile") == .Text
+}
+
+@test
+fn test_is_hidden() {
+    assert is_hidden(".git")
+    assert is_hidden(".gitignore")
+    assert !is_hidden("README.md")
+}
+
+@test
+fn test_eqi() {
+    assert eqi("BLOOD", "blood")
+    assert eqi("rs", "RS")
+    assert !eqi("rs", "py")
+}

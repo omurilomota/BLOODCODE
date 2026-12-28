@@ -1,0 +1,80 @@
+/// Editor subsystem: document tabs, open/save/close lifecycle, and rendering of the
+/// central `ui.editor` surface with a tab bar.
+///
+/// HONEST LIMITATION (Blood v0.0.25 `pkg/ui`):
+/// `ui.SharedDocument` holds its underlying `ui.doc.Document` in a private field and
+/// exposes no public text accessor, and `v.editor` / `v.editor_in` accept no change
+/// callback. Therefore BloodCode keeps an app-side `buffer` snapshot in `OpenTab`:
+///   - Opening a file populates both `doc` and `buffer` from disk.
+///   - Saving writes `buffer` to disk.
+///   - Live keystroke edits inside `ui.editor` remain inside `SharedDocument` until
+///     upstream `pkg/ui` exposes a public text getter or change event.
+namespace bloodcode
+
+/// Create a new `OpenTab` for `path` with content `text`.
+pub fn open_tab_from_text(path: str, text: str, tab_id: u64, window: u64) -> Option<OpenTab> {
+    let mut doc = ui.SharedDocument.new(tab_id, text, 64, 1_048_576)
+    let pane = doc.mount(tab_id, window)
+    if pane is .None { return .None }
+    .Some(OpenTab {
+        path,
+        name: basename(path),
+        lang: lang_from_path(path),
+        doc,
+        pane: pane.value,
+        buffer: text,
+        dirty: false
+    })
+}
+
+/// Find the index of an already-open tab by path.
+pub fn find_tab(tabs: &Vec<OpenTab>, path: str) -> Option<u64> {
+    for i in 0..tabs.len() {
+        if tabs[i].path == path { return .Some(i) }
+    }
+    .None
+}
+
+/// Save a tab's app-side `buffer` snapshot to disk and clear its dirty flag.
+pub fn save_tab(mut tab: OpenTab) fails { std.sys.IoError } {
+    write_text(tab.path, tab.buffer)?
+    tab.dirty = false
+}
+
+/// Save a tab's app-side `buffer` snapshot to a new path ("Save As").
+pub fn save_tab_as(mut tab: OpenTab, new_path: str) fails { std.sys.IoError } {
+    write_text(new_path, tab.buffer)?
+    tab.path = new_path
+    tab.name = basename(new_path)
+    tab.lang = lang_from_path(new_path)
+    tab.dirty = false
+}
+
+/// Render the tab strip and the active `ui.editor` pane.
+pub fn draw_editor(s: &AppState, pal: Pal, mut v: ui.View<Msg>) {
+    if s.tabs.len() == 0 {
+        let st = v.style(ui.Style { color: .Some(pal.muted), pad: ui.Insets.all(24.0) })
+        v.col("editor_empty", ui.Box { w: .Fill, h: .Fill, style: st }) { mut v =>
+            v.text("e1", "BLOODCODE", v.style(ui.Style {
+                color: .Some(pal.text), font: ui.Font.sized(20.0, ui.FACE_SEMIBOLD)
+            }))
+            v.text("e2", "Open a file from the Explorer or press Ctrl+P to quick-open.", st)
+        }
+        return
+    }
+
+    // Tab bar
+    let mut labels: Vec<str> = Vec.new()
+    for i in 0..s.tabs.len() {
+        let t = &s.tabs[i]
+        let label = if t.dirty { "${t.name} •" } else { t.name }
+        labels.push(label)
+    }
+    ui.kit.tabs(mut v, "editor_tabs", labels, s.active, .Line, pal.theme(), |idx| => .SelectTab(idx))
+
+    // Active editor pane
+    let active = &s.tabs[s.active]
+    v.col("editor_body", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.editor("code_editor", active.name, ui.Box { w: .Fill, h: .Fill }, active.doc, active.pane)
+    }
+}

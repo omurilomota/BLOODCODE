@@ -1,0 +1,167 @@
+/// Shared data model for BloodCode: enums, the open-document record, the explorer
+/// tree, and small pure helpers (path + language detection). Everything here is plain
+/// data and pure functions so it can be unit-tested without a window.
+///
+/// NOTE on string handling: Blood's `str` is an owned value type, so helpers that need a
+/// substring return a freshly built owned `str` (built one UTF-8 scalar at a time) rather
+/// than a borrowed slice. Case-insensitive comparison uses `eqi`.
+namespace bloodcode
+
+/// Which activity-bar icon is selected. Drives the primary side panel.
+@derive(Copy, Eq)
+pub enum Activity { Explorer, Search, SourceControl, Run, Extensions }
+
+/// Bottom or side auxiliary panel currently shown.
+@derive(Copy, Eq)
+pub enum Panel { None, Explorer, Search, SourceControl, Terminal, Problems }
+
+/// Kind of a transient status-bar message.
+@derive(Copy, Eq)
+pub enum StatusKind { Info, Warn, Error, Ok }
+
+/// Where keyboard input should currently land.
+@derive(Copy, Eq)
+pub enum Focus { Editor, Explorer, SearchInput, Palette, Terminal, None }
+
+/// Languages we recognize by extension. Used for the editor, status bar, and for
+/// selecting a syntax highlighter / LSP server.
+@derive(Copy, Eq)
+pub enum Lang {
+    Blood, Rust, TypeScript, JavaScript, Python, Json, Shell, C, Cpp, Go, Java,
+    Sql, Yaml, Toml, Diff, Markdown, Text
+}
+
+/// A document open in a tab. The live, editable text lives inside `doc` (a
+/// `ui.SharedDocument`); `buffer` is the application's last-known snapshot, used for
+/// save and dirty tracking. See `editor.blood` for the honest note about the v0.0.25
+/// `SharedDocument` opacity for reading edited bytes back.
+pub struct OpenTab {
+    pub path: str
+    pub name: str
+    pub lang: Lang
+    pub doc: ui.SharedDocument
+    pub pane: ui.authority.Owner
+    pub buffer: str
+    pub dirty: bool
+}
+
+/// One node of the workspace file tree. Directories are expanded lazily.
+pub struct TreeNode {
+    pub path: str
+    pub name: str
+    pub is_dir: bool
+    pub expanded: bool
+    pub loaded: bool
+    pub children: Vec<TreeNode>
+}
+
+pub fn lang_name(l: Lang) -> str {
+    match l {
+        .Blood => "Blood"
+        .Rust => "Rust"
+        .TypeScript => "TypeScript"
+        .JavaScript => "JavaScript"
+        .Python => "Python"
+        .Json => "JSON"
+        .Shell => "Shell"
+        .C => "C"
+        .Cpp => "C++"
+        .Go => "Go"
+        .Java => "Java"
+        .Sql => "SQL"
+        .Yaml => "YAML"
+        .Toml => "TOML"
+        .Diff => "Diff"
+        .Markdown => "Markdown"
+        .Text => "Plain Text"
+    }
+}
+
+pub fn lang_from_path(path: str) -> Lang { lang_from_ext(basename(path)) }
+
+pub fn lang_from_ext(name: str) -> Lang {
+    let di = ext_index(name)
+    if di is .None { return .Text }
+    let e = name[(di.value + 1)..name.len()]
+    if eqi(e, "blood") { return .Blood }
+    if eqi(e, "rs") { return .Rust }
+    if eqi(e, "ts") || eqi(e, "tsx") { return .TypeScript }
+    if eqi(e, "js") || eqi(e, "jsx") || eqi(e, "mjs") || eqi(e, "cjs") { return .JavaScript }
+    if eqi(e, "py") { return .Python }
+    if eqi(e, "json") || eqi(e, "jsonc") { return .Json }
+    if eqi(e, "sh") || eqi(e, "bash") || eqi(e, "zsh") { return .Shell }
+    if eqi(e, "c") || eqi(e, "h") { return .C }
+    if eqi(e, "cpp") || eqi(e, "cc") || eqi(e, "cxx") || eqi(e, "hpp") || eqi(e, "hh") { return .Cpp }
+    if eqi(e, "go") { return .Go }
+    if eqi(e, "java") { return .Java }
+    if eqi(e, "sql") { return .Sql }
+    if eqi(e, "yml") || eqi(e, "yaml") { return .Yaml }
+    if eqi(e, "toml") { return .Toml }
+    if eqi(e, "md") || eqi(e, "markdown") { return .Markdown }
+    if eqi(e, "diff") || eqi(e, "patch") { return .Diff }
+    .Text
+}
+
+/// The final path component ("/a/b/c.rs" -> "c.rs").
+pub fn basename(path: str) -> str {
+    let li = last_index(path, '/')
+    let start = if li is .Some(i) { i + 1 } else { 0 }
+    build_slice(path, start, path.len())
+}
+
+/// The parent directory ("/a/b/c.rs" -> "/a/b"); returns "." when there is none.
+pub fn dirname(path: str) -> str {
+    let li = last_index(path, '/')
+    if li is .None { return "." }
+    if li.value == 0 { return "/" }
+    build_slice(path, 0, li.value)
+}
+
+/// Index of the last '.' in a name, ignoring a leading dot (so ".gitignore" has none).
+pub fn ext_index(name: str) -> Option<u64> {
+    let li = last_index(name, '.')
+    if li is .None { return .None }
+    if li.value == 0 { return .None }
+    .Some(li.value)
+}
+
+/// Last byte index of `needle` in `hay`, or `.None`.
+pub fn last_index(hay: str, needle: u8) -> Option<u64> {
+    let mut found: Option<u64> = .None
+    for i in 0..hay.len() {
+        if hay.byte(i) == needle { found = .Some(i) }
+    }
+    found
+}
+
+/// True for names that should stay out of the file tree by default.
+pub fn is_hidden(name: str) -> bool {
+    if name.len() == 0 { return true }
+    name.byte(0) == '.' as u8
+}
+
+/// Build an owned `str` from `hay[from..to]` one scalar at a time.
+fn build_slice(hay: str, from: u64, to: u64) -> str {
+    let mut out: str = ""
+    let f = if from < to { from } else { to }
+    let t = if to > hay.len() { hay.len() } else { to }
+    loop {
+        if f >= t { break }
+        out.push(hay[f..(f + 1)])
+        f += 1
+    }
+    out
+}
+
+/// Case-insensitive equality for ASCII paths/names.
+pub fn eqi(a: str, b: str) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if lower_byte(a.byte(i)) != lower_byte(b.byte(i)) { return false }
+    }
+    true
+}
+
+fn lower_byte(b: u8) -> u8 {
+    if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
+}
