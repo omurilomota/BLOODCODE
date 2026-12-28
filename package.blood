@@ -1,0 +1,25 @@
+/// BloodCode — a native, VS Code-inspired code editor built on `pkg/ui`.
+///
+/// This manifest pins the official Blood packages we depend on. The editor is drawn
+/// with `ui` (native GPU UI); syntax highlighting uses `syntax`; the LSP client uses
+/// the transport-independent `jsonrpc` over `std.sys` processes; search uses `fuzzy`
+/// and `regex`; and the integrated terminal uses `vt` over a spawned shell.
+///
+/// NOTE: `ui` links native host C sources (wgpu/Vulkan on Linux, Metal on macOS,
+/// D3D12 on Windows). Building therefore needs Clang 16+ and the platform graphics
+/// + windowing dev libraries. See README.md and the Dockerfile for a reproducible
+/// environment.
+Package {
+    name: "bloodcode"
+    entry: "bloodcode.main"
+    caps: [.Fs, .Env, .Process, .Stdio, .Clock, .Random, .Tty]
+    deps: [
+        Dep { name: "ui", allow_ffi: true },
+        Dep { name: "syntax" },
+        Dep { name: "jsonrpc" },
+        Dep { name: "terminal" },
+        Dep { name: "vt" },
+        Dep { name: "fuzzy" },
+        Dep { name: "regex" },
+    ]
+}

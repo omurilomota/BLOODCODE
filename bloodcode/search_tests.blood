@@ -1,0 +1,37 @@
+/// Unit tests for search and git porcelain parsing.
+namespace bloodcode
+
+@test
+fn test_contains_ci() {
+    assert contains_ci("Hello World", "world")
+    assert contains_ci("BloodCode", "CODE")
+    assert !contains_ci("BloodCode", "rust")
+}
+
+@test
+fn test_find_in_text() {
+    let text = "fn main() {\n    let x = 1\n    let y = 2\n}"
+    let hits = find_in_text("main.blood", text, "let", 10)
+    assert hits.len() == 2
+    assert hits[0].line == 2
+    assert hits[1].line == 3
+}
+
+@test
+fn test_parse_porcelain() {
+    let raw = " M bloodcode/main.blood\n?? new.txt\n"
+    let changes = parse_porcelain(raw)
+    assert changes.len() == 2
+    assert changes[0].code == " M"
+    assert changes[0].path == "bloodcode/main.blood"
+    assert changes[1].code == "??"
+    assert changes[1].path == "new.txt"
+}
+
+@test
+fn test_lsp_json_payloads() {
+    let init = build_initialize_json(1, "file:///workspace")
+    assert contains_ci(init, "\"method\":\"initialize\"")
+    let shut = build_shutdown_json(2)
+    assert contains_ci(shut, "\"method\":\"shutdown\"")
+}

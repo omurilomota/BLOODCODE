@@ -1,0 +1,100 @@
+/// Search subsystem: fuzzy file quick-open (`pkg/fuzzy`) and in-file / workspace text
+/// search. Pure matching logic is separated from rendering so it can be unit-tested.
+namespace bloodcode
+
+/// One text search match inside a file.
+pub struct SearchHit {
+    pub path: str
+    pub line: u64
+    pub text: str
+}
+
+/// Rank candidate file paths against `query` using the official `fuzzy.Matcher`.
+pub fn rank_files(query: str, paths: Vec<str>, limit: u64) -> Vec<fuzzy.Ranked> {
+    let matcher = fuzzy.Matcher.new(.Smart)
+    matcher.rank_lines(query, paths, limit, .Fuzzy)
+}
+
+/// Plain case-insensitive substring search within a single document buffer.
+pub fn find_in_text(path: str, content: str, needle: str, max_hits: u64) -> Vec<SearchHit> {
+    let mut hits: Vec<SearchHit> = Vec.new()
+    if needle.len() == 0 { return hits }
+    let mut line_no: u64 = 1
+    let mut start: u64 = 0
+    for i in 0..content.len() {
+        if content.byte(i) == '\n' as u8 {
+            if hits.len() < max_hits {
+                let line = content[start..i]
+                if contains_ci(line, needle) {
+                    hits.push(SearchHit { path, line: line_no, text: line })
+                }
+            }
+            line_no += 1
+            start = i + 1
+        }
+    }
+    if start < content.len() && hits.len() < max_hits {
+        let line = content[start..content.len()]
+        if contains_ci(line, needle) {
+            hits.push(SearchHit { path, line: line_no, text: line })
+        }
+    }
+    hits
+}
+
+/// Case-insensitive ASCII substring check.
+pub fn contains_ci(hay: str, needle: str) -> bool {
+    if needle.len() == 0 { return true }
+    if needle.len() > hay.len() { return false }
+    let last = hay.len() - needle.len()
+    for i in 0..(last + 1) {
+        let mut matched = true
+        for j in 0..needle.len() {
+            if lower_byte(hay.byte(i + j)) != lower_byte(needle.byte(j)) {
+                matched = false
+                break
+            }
+        }
+        if matched { return true }
+    }
+    false
+}
+
+/// Search across files in `root` (capped at `max_files` and `max_hits`).
+pub fn search_workspace(root: str, needle: str, max_files: u64, max_hits: u64) -> Vec<SearchHit> {
+    let mut all: Vec<SearchHit> = Vec.new()
+    let files = collect_files(root, max_files) catch { _ => return all }
+    for f in files {
+        if all.len() >= max_hits { break }
+        let text = read_text(f) catch { _ => continue }
+        let remaining = max_hits - all.len()
+        let hits = find_in_text(f, text, needle, remaining)
+        for h in hits { all.push(h) }
+    }
+    all
+}
+
+/// Render the Search side panel.
+pub fn draw_search(s: &AppState, pal: Pal, mut v: ui.View<Msg>) {
+    panel_header(mut v, "Search", s.search_query, pal)
+    let muted = v.style(ui.Style { color: .Some(pal.muted), pad: ui.Insets.all(8.0) })
+    v.scroll("search_scroll", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        if s.search_query.len() == 0 {
+            v.text("sr_empty", "Type a query and press Enter to search workspace.", muted)
+            return
+        }
+        if s.search_hits.len() == 0 {
+            v.text("sr_none", "No results for \"${s.search_query}\".", muted)
+            return
+        }
+        for i in 0..s.search_hits.len() {
+            let h = &s.search_hits[i]
+            let name = basename(h.path)
+            v.col("sh_${i}", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(8.0, 3.0) }) { mut v =>
+                v.text("sh_f", "${name}:${h.line}", v.style(ui.Style { color: .Some(pal.accent) }))
+                v.text("sh_t", h.text, v.style(ui.Style { color: .Some(pal.text) }))
+                v.on_click(.OpenFile(h.path))
+            }
+        }
+    }
+}

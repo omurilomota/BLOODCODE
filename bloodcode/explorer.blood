@@ -1,0 +1,134 @@
+/// File explorer: a lazily-expanded workspace tree plus its rendering. The model is
+/// plain data (so it is testable); rendering only reads state and emits messages that
+/// `on` applies. Actual directory listing goes through `fs.blood` -> `std.sys.Fs`.
+namespace bloodcode
+
+/// Build a fully expanded node for `path` (loads one level of children).
+pub fn build_node(path: str) -> TreeNode fails { std.sys.IoError } {
+    let name = basename(path)
+    let mut node = TreeNode { path, name, is_dir: true, expanded: true, loaded: false, children: Vec.new() }
+    load_children(mut node)?
+    node
+}
+
+/// Load (or reload) a directory node's children from disk.
+pub fn load_children(mut node: TreeNode) fails { std.sys.IoError } {
+    let mut kids: Vec<FsNode> = list_dir(node.path)?
+    sort_nodes(mut kids)
+    let mut children: Vec<TreeNode> = Vec.new()
+    for k in kids {
+        if is_hidden(k.name) { continue }
+        let full = join_dir(node.path, k.name)
+        children.push(TreeNode {
+            path: full, name: k.name, is_dir: k.is_dir, expanded: false, loaded: false, children: Vec.new()
+        })
+    }
+    node.children = children
+    node.loaded = true
+}
+
+/// Toggle a node's expanded state by path, lazily loading children on first open.
+/// Returns true if the path was found.
+pub fn toggle_node(mut root: TreeNode, path: str) -> bool {
+    if root.path == path {
+        root.expanded = !root.expanded
+        if root.expanded && !root.loaded { let _ = load_children(mut root) catch { _ => () } }
+        return true
+    }
+    for i in 0..root.children.len() {
+        if root.children[i].path == path {
+            root.children[i].expanded = !root.children[i].expanded
+            if root.children[i].expanded && !root.children[i].loaded {
+                let _ = load_children(mut root.children[i]) catch { _ => () }
+            }
+            return true
+        }
+        if root.children[i].is_dir {
+            if toggle_node(mut root.children[i], path) { return true }
+        }
+    }
+    false
+}
+
+/// Count files + directories under a node (for the explorer header badge).
+pub fn count_entries(node: TreeNode) -> u64 {
+    let mut n: u64 = 0
+    for c in node.children { n += 1; if c.is_dir { n += count_entries(c) } }
+    n
+}
+
+/// Render the explorer panel. `s` is read-only; clicks emit `.ToggleNode` / `.OpenFile`.
+pub fn draw_explorer(s: &AppState, pal: Pal, mut v: ui.View<Msg>) {
+    panel_header(mut v, "Explorer", s.root_name, pal)
+    let n = if s.tree.loaded { count_entries(s.tree) } else { 0 }
+    let sub = v.style(ui.Style { color: .Some(pal.muted), font: ui.Font.sized(11.0, ui.FACE_REGULAR) })
+    v.text("count", "${n} items", sub)
+    v.scroll("explorer_scroll", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 4.0, top: 4.0, right: 4.0, bottom: 4.0 } }) { mut v =>
+        if s.tree.loaded {
+            draw_tree(s, pal, mut v, &s.tree, 0)
+        } else {
+            let st = v.style(ui.Style { color: .Some(pal.muted), pad: ui.Insets.all(8.0) })
+            v.text("empty", "No folder open. Press Ctrl+K Ctrl+O to open a project.", st)
+        }
+    }
+}
+
+fn draw_tree(s: &AppState, pal: Pal, mut v: ui.View<Msg>, node: &TreeNode, depth: u64) {
+    let active_path = if s.tabs.len() > 0 { s.tabs[s.active].path } else { "" }
+    for i in 0..node.children.len() {
+        let c = &node.children[i]
+        let is_active = c.path == active_path
+        let row_style = v.style(ui.Style {
+            pad: ui.Insets.xy(4.0, 3.0)
+            bg: if is_active { .Some(pal.selection) } else { .None }
+            color: if is_active { .Some(pal.text) } else { .Some(pal.muted) }
+            radius: 4.0
+        })
+        v.row(c.path, ui.Box { w: .Fill, h: .Hug, style: row_style }) { mut v =>
+            v.col("indent", ui.Box { w: .Fixed { pt: depth * 12.0 }, h: .Hug }) { mut v => v.decorative() }
+            if c.is_dir {
+                v.text("tw", if c.expanded { "▾ " } else { "▸ " }, ui.StyleId.none())
+                v.on_click(.ToggleNode(c.path))
+            } else {
+                v.text("tw", "  ", ui.StyleId.none())
+            }
+            let icon = if c.is_dir { "📁" } else { file_icon(c.name) }
+            v.text("ic", icon, ui.StyleId.none())
+            v.text("nm", c.name, ui.StyleId.none())
+            if !c.is_dir { v.on_click(.OpenFile(c.path)) }
+        }
+    }
+    for i in 0..node.children.len() {
+        let c = &node.children[i]
+        if c.is_dir && c.expanded { draw_tree(s, pal, mut v, &c, depth + 1) }
+    }
+}
+
+/// A small emoji glyph hint per file kind (purely decorative; real icon fonts are
+/// wired through `ui.icons` in a full build).
+fn file_icon(name: str) -> str {
+    let di = ext_index(name)
+    if di is .None { return "📄" }
+    let e = name[(di.value + 1)..name.len()]
+    if eqi(e, "rs") || eqi(e, "go") || eqi(e, "c") || eqi(e, "cpp") || eqi(e, "h") || eqi(e, "hpp") { return "🦀" }
+    if eqi(e, "ts") || eqi(e, "tsx") || eqi(e, "js") || eqi(e, "jsx") { return "🟨" }
+    if eqi(e, "py") { return "🐍" }
+    if eqi(e, "json") || eqi(e, "toml") || eqi(e, "yaml") || eqi(e, "yml") { return "⚙" }
+    if eqi(e, "md") { return "📝" }
+    if eqi(e, "blood") { return "🩸" }
+    "📄"
+}
+
+/// Shared panel title bar used by every side panel.
+pub fn panel_header(mut v: ui.View<Msg>, title: str, detail: str, pal: Pal) {
+    let st = v.style(ui.Style {
+        w: .Fill, h: .Hug
+        pad: ui.Insets.xy(12.0, 8.0)
+        bg: .Some(pal.surface)
+        border_w: 0.0, border: .Some(pal.border)
+        color: .Some(pal.text), font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD)
+    })
+    v.col("ph", ui.Box { w: .Fill, h: .Hug, style: st }) { mut v =>
+        v.text("pt", title, ui.StyleId.none())
+    }
+}

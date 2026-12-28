@@ -1,0 +1,152 @@
+/// Source control (Git) integration via the external `git` CLI using
+/// `std.sys.command` and `std.sys.Process.run_status`. Never assumes `git` is
+/// installed or that the workspace is a Git repository; reports errors honestly.
+namespace bloodcode
+
+/// One changed file from `git status --porcelain`.
+pub struct GitChange {
+    pub code: str
+    pub path: str
+}
+
+/// Snapshot of a workspace's Git state.
+pub struct GitState {
+    pub available: bool
+    pub is_repo: bool
+    pub branch: str
+    pub changes: Vec<GitChange>
+    pub last_error: str
+}
+
+pub fn GitState.empty() -> GitState {
+    GitState { available: false, is_repo: false, branch: "", changes: Vec.new(), last_error: "" }
+}
+
+/// Run `git -C <root> <args...>` via `std.sys.Process`.
+pub fn git_run(root: str, args: Vec<str>) -> std.sys.Output {
+    let mut cmd = std.sys.command("git")
+    cmd.arg("-C")
+    cmd.arg(root)
+    for a in args { cmd.arg(a) }
+    std.sys.Process.run_status(cmd)
+}
+
+/// Refresh repository status using `git status --porcelain` and current branch.
+pub fn git_refresh(root: str) -> GitState {
+    let mut status_args: Vec<str> = Vec.new()
+    status_args.push("status")
+    status_args.push("--porcelain")
+    let out = git_run(root, status_args)
+    match out.status {
+        .Code { code } => {
+            if code != 0 {
+                return GitState {
+                    available: true, is_repo: false, branch: "",
+                    changes: Vec.new(), last_error: out.stderr
+                }
+            }
+            let changes = parse_porcelain(out.stdout)
+            let mut br_args: Vec<str> = Vec.new()
+            br_args.push("rev-parse")
+            br_args.push("--abbrev-ref")
+            br_args.push("HEAD")
+            let br_out = git_run(root, br_args)
+            let branch = match br_out.status {
+                .Code { code: c } => if c == 0 { trim_line(br_out.stdout) } else { "" }
+                .Unknown => ""
+            }
+            GitState { available: true, is_repo: true, branch, changes, last_error: "" }
+        }
+        .Unknown => {
+            GitState {
+                available: false, is_repo: false, branch: "",
+                changes: Vec.new(), last_error: "git executable not available"
+            }
+        }
+    }
+}
+
+/// Parse `git status --porcelain` lines ("XY path").
+pub fn parse_porcelain(stdout: str) -> Vec<GitChange> {
+    let mut out: Vec<GitChange> = Vec.new()
+    let mut start: u64 = 0
+    for i in 0..stdout.len() {
+        if stdout.byte(i) == '\n' as u8 {
+            if i > start + 3 {
+                let line = stdout[start..i]
+                let code = line[0..2]
+                let path = line[3..line.len()]
+                out.push(GitChange { code, path })
+            }
+            start = i + 1
+        }
+    }
+    if stdout.len() > start + 3 {
+        let line = stdout[start..stdout.len()]
+        out.push(GitChange { code: line[0..2], path: line[3..line.len()] })
+    }
+    out
+}
+
+/// Stage a single file (`git add -- <path>`).
+pub fn git_stage(root: str, path: str) -> Result<str, str> {
+    let mut args: Vec<str> = Vec.new()
+    args.push("add")
+    args.push("--")
+    args.push(path)
+    let out = git_run(root, args)
+    match out.status {
+        .Code { code } => if code == 0 { .Ok("Staged ${path}") } else { .Err(out.stderr) }
+        .Unknown => .Err("git unavailable")
+    }
+}
+
+/// Return unified diff for a file (`git diff -- <path>`).
+pub fn git_diff(root: str, path: str) -> str {
+    let mut args: Vec<str> = Vec.new()
+    args.push("diff")
+    args.push("--")
+    args.push(path)
+    let out = git_run(root, args)
+    out.stdout
+}
+
+fn trim_line(s: str) -> str {
+    let mut end = s.len()
+    loop {
+        if end == 0 { break }
+        let b = s.byte(end - 1)
+        if b == '\n' as u8 || b == '\r' as u8 || b == ' ' as u8 { end -= 1 } else { break }
+    }
+    s[0..end]
+}
+
+/// Render the Source Control side panel.
+pub fn draw_git(s: &AppState, pal: Pal, mut v: ui.View<Msg>) {
+    panel_header(mut v, "Source Control", s.git.branch, pal)
+    let muted = v.style(ui.Style { color: .Some(pal.muted), pad: ui.Insets.all(8.0) })
+    v.scroll("git_scroll", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        if !s.git.available {
+            v.text("git_unavail", "git executable not found.", muted)
+            return
+        }
+        if !s.git.is_repo {
+            v.text("git_norepo", "Current folder is not a Git repository.", muted)
+            return
+        }
+        v.text("git_branch", "Branch: ${s.git.branch}", muted)
+        if s.git.changes.len() == 0 {
+            v.text("git_clean", "Working tree clean.", muted)
+            return
+        }
+        for i in 0..s.git.changes.len() {
+            let ch = &s.git.changes[i]
+            let full = join_dir(s.root_path, ch.path)
+            v.row("gc_${i}", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(8.0, 3.0) }) { mut v =>
+                v.text("st", ch.code, v.style(ui.Style { color: .Some(pal.warning) }))
+                v.text("pa", " ${ch.path}", v.style(ui.Style { color: .Some(pal.text) }))
+                v.on_click(.OpenFile(full))
+            }
+        }
+    }
+}

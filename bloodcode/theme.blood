@@ -1,0 +1,65 @@
+/// Dark theme palette for BloodCode, loosely inspired by VS Code's Dark+ theme.
+/// We keep our own `Pal` for fine control over editor chrome, and also expose the
+/// standard `ui.Theme.dark()` for widgets that want it.
+namespace bloodcode
+
+/// Build an `ui.Color` from 0..255 sRGB components.
+pub fn rgb(r: u8, g: u8, b: u8) -> ui.Color {
+    ui.Color { r: r.to_f32() / 255.0, g: g.to_f32() / 255.0, b: b.to_f32() / 255.0, a: 1.0 }
+}
+
+/// Build an `ui.Color` with explicit alpha.
+pub fn rgba(r: u8, g: u8, b: u8, a: f32) -> ui.Color {
+    ui.Color { r: r.to_f32() / 255.0, g: g.to_f32() / 255.0, b: b.to_f32() / 255.0, a }
+}
+
+/// The application color palette.
+pub struct Pal {
+    pub bg: ui.Color
+    pub surface: ui.Color
+    pub surface2: ui.Color
+    pub border: ui.Color
+    pub text: ui.Color
+    pub muted: ui.Color
+    pub accent: ui.Color
+    pub selection: ui.Color
+    pub line_no: ui.Color
+    pub error: ui.Color
+    pub warning: ui.Color
+    pub ok: ui.Color
+    pub title: ui.Color
+    pub activity: ui.Color
+}
+
+/// The default dark palette.
+pub fn Pal.dark() -> Pal {
+    Pal {
+        bg: rgb(30, 30, 30)
+        surface: rgb(37, 37, 38)
+        surface2: rgb(45, 45, 48)
+        border: rgb(60, 60, 63)
+        text: rgb(212, 212, 212)
+        muted: rgb(133, 133, 133)
+        accent: rgb(0, 120, 212)
+        selection: rgb(38, 79, 120)
+        line_no: rgb(110, 110, 110)
+        error: rgb(244, 71, 71)
+        warning: rgb(204, 167, 0)
+        ok: rgb(137, 209, 133)
+        title: rgb(24, 24, 24)
+        activity: rgb(51, 51, 51)
+    }
+}
+
+/// Convert our palette into the standard `ui.Theme` the kit widgets expect.
+pub fn Pal.theme(p: Pal) -> ui.Theme {
+    ui.Theme {
+        bg: p.bg
+        surface: p.surface
+        border: p.border
+        text: p.text
+        muted: p.muted
+        subtle: p.border
+        accent: p.accent
+    }
+}

@@ -1,0 +1,65 @@
+/// Integrated terminal panel foundation.
+///
+/// Honest status: Blood provides `pkg/terminal` and `pkg/vt` (used by `apps/bterm`),
+/// and `std.sys.Process.run_status` for one-shot commands. An interactive PTY-backed
+/// shell inside the editor panel requires PTY/streaming support that is not exposed
+/// directly in this prototype, so this module supports running explicit shell commands
+/// via `sh -c` and displaying their real stdout/stderr output cleanly.
+namespace bloodcode
+
+/// One command execution entry in the terminal log.
+pub struct TermEntry {
+    pub command: str
+    pub output: str
+    pub exit_code: i32
+}
+
+pub struct TerminalState {
+    pub cwd: str
+    pub entries: Vec<TermEntry>
+    pub input: str
+}
+
+pub fn TerminalState.new(cwd: str) -> TerminalState {
+    TerminalState { cwd, entries: Vec.new(), input: "" }
+}
+
+/// Execute a single command in `cwd` using `sh -c` and capture stdout/stderr.
+pub fn run_shell_command(cwd: str, command: str) -> TermEntry {
+    let mut cmd = std.sys.command("sh")
+    cmd.arg("-c")
+    cmd.arg("cd \"${cwd}\" && ${command}")
+    let out = std.sys.Process.run_status(cmd)
+    let code = match out.status {
+        .Code { code: c } => c
+        .Unknown => -1
+    }
+    let combined = if out.stderr.len() > 0 { "${out.stdout}${out.stderr}" } else { out.stdout }
+    TermEntry { command, output: combined, exit_code: code }
+}
+
+/// Render the integrated terminal bottom panel.
+pub fn draw_terminal(s: &AppState, pal: Pal, mut v: ui.View<Msg>) {
+    panel_header(mut v, "Terminal", s.terminal.cwd, pal)
+    let muted = v.style(ui.Style { color: .Some(pal.muted), pad: ui.Insets.xy(8.0, 2.0) })
+    let out_st = v.style(ui.Style {
+        color: .Some(pal.text),
+        font: ui.Font.sized(12.0, ui.FACE_MONO),
+        pad: ui.Insets.xy(8.0, 2.0)
+    })
+    v.scroll("term_scroll", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        if s.terminal.entries.len() == 0 {
+            v.text("term_hint", "Ready. Run commands via Command Palette or Terminal input.", muted)
+            return
+        }
+        for i in 0..s.terminal.entries.len() {
+            let e = &s.terminal.entries[i]
+            v.col("te_${i}", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                v.text("tc", "$ ${e.command} (exit ${e.exit_code})", muted)
+                if e.output.len() > 0 {
+                    v.text("to", e.output, out_st)
+                }
+            }
+        }
+    }
+}
